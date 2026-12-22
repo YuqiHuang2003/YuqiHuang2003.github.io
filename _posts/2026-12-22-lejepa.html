@@ -1,14 +1,13 @@
 ---
-title: "JEPA：表征坍缩与语言对齐"
+title: "Representation Collapse and Language Alignment in JEPA"
 date: 2026-12-22
 permalink: /blog/lejepa/
-lang: zh-CN
-excerpt: "为什么预测误差为零，模型却可能什么也没学到？从 I-JEPA 和 LeJEPA 的防坍缩方法出发，讨论语言模型的表征学习，以及如何让机器人把指令和画面中的变化对齐。"
+lang: en-GB
+excerpt: "How I-JEPA and LeJEPA avoid collapse, and why the difference between two frame embeddings helps a robot distinguish “open” from “close”."
 classes: wide lejepa
 categories: [Research]
 tags: [JEPA, Self-Supervised Learning, World Models]
 show_taxonomy: false
-read_time: false
 mathjax: false
 comments: false
 share: false
@@ -17,298 +16,263 @@ related: false
 
 {% assign figures = '/images/blog/lejepa/' | relative_url %}
 
-<p>JEPA 在表征空间里做预测。如果编码器把所有输入都映射到同一个向量，预测器只需输出这个向量，误差就是零。此时模型已经无法区分不同的输入，这就是表征坍缩。</p>
+<p>A single frame shows a hand on the lid of a white box. Is the person opening the box or closing it? Play the clip backwards and the answer changes, even though the frames are the same.</p>
 
-<p>LeJEPA 用一个正则项来防止坍缩。把语言引入机器人控制时，还要决定指令该和什么对齐。比如，“打开盒子”对应的是盒子的画面，还是盒子从关到开的变化？</p>
+<p>Let <i>z</i><sub>1</sub> and <i>z</i><sub>2</sub> be the embeddings of the first and last frames. Reversing the video leaves their average unchanged and flips the sign of their difference. This makes <i>z</i><sub>2</sub> − <i>z</i><sub>1</sub> a natural target for the instruction “open the white box”.</p>
+
+<p>This assumes the encoder keeps track of the lid. A joint-embedding predictive architecture (JEPA) learns to predict one embedding from another. Because it also learns the target, it can reduce its prediction error by discarding exactly the information the robot needs.</p>
 
 <details class="contents">
-  <summary>目录</summary>
+  <summary>Contents</summary>
   <ol>
-    <li><a href="#jepa">JEPA 和其他训练方式的区别</a></li>
-    <li><a href="#collapse">为什么表征会坍缩？</a></li>
-    <li><a href="#method">LeJEPA：让表征服从各向同性高斯</a></li>
-    <li><a href="#exp">LeJEPA 的实验结果</a></li>
-    <li><a href="#next">JEPA 用在语言模型上</a></li>
-    <li><a href="#think">跨模态对齐与表征的信息损失</a></li>
-    <li><a href="#logic">怎样把语言对齐到 JEPA 的表征空间？</a></li>
-    <li><a href="#insight">一些思考</a></li>
+    <li><a href="#jepa">What a JEPA predicts</a></li>
+    <li><a href="#collapse">Why a constant embedding can give zero loss</a></li>
+    <li><a href="#method">The two terms in LeJEPA’s loss</a></li>
+    <li><a href="#exp">Linear probes and transfer</a></li>
+    <li><a href="#next">Predicting code from a description</a></li>
+    <li><a href="#think">Which information survives pretraining?</a></li>
+    <li><a href="#logic">Aligning an instruction with a change in state</a></li>
+    <li><a href="#insight">Testing what the encoder keeps</a></li>
   </ol>
 </details>
 
 <section id="jepa">
-  <h2>JEPA 和其他训练方式的区别</h2>
+  <h2>What a JEPA predicts</h2>
+  <p>Take two views of an image, <i>x</i> and <i>y</i>. The red boxes in <a href="https://arxiv.org/abs/2301.08243">Figure 2 of the I-JEPA paper</a> show where each model measures its error.</p>
   <div class="three">
     <div>
-      <img alt="联合嵌入：比较 x 和 y 的表征" decoding="async" height="305" src="{{ figures }}jea.webp" width="467">
-      <h3>表征对齐</h3>
-      <p>让配对的 x 和 y 表征相同，如 SimCLR、DINO、CLIP。</p>
+      <img src="{{ figures }}jea.webp" alt="Two encoders map x and y to embeddings that are compared directly." width="467" height="305" decoding="async">
+      <h3>Joint embedding</h3>
+      <p>SimCLR and DINO bring the embeddings of paired views closer together. CLIP pairs an image with its caption.</p>
     </div>
     <div>
-      <img alt="重建：由 x 解码出 y" decoding="async" height="314" src="{{ figures }}generative.webp" width="568">
-      <h3>重建</h3>
-      <p>由 x 还原 y 本身，如 BERT、GPT、MAE、Diffusion。</p>
+      <img src="{{ figures }}generative.webp" alt="A decoder reconstructs y from the representation of x and an auxiliary variable." width="568" height="314" decoding="async">
+      <h3>Reconstruction</h3>
+      <p>A masked autoencoder (MAE) predicts missing pixels. In language, BERT predicts masked tokens and GPT predicts the next token.</p>
     </div>
     <div>
-      <img alt="JEPA：由 x 的表征预测 y 的表征" decoding="async" height="314" src="{{ figures }}jepa.webp" width="590">
+      <img src="{{ figures }}jepa.webp" alt="A predictor maps the embedding of x to the embedding of y." width="590" height="314" decoding="async">
       <h3 class="red">JEPA</h3>
-      <p>由 x 的表征预测 y 的表征，两者可以不同，如 I-JEPA、LeWorldModel。</p>
+      <p>A predictor maps the embedding of <i>x</i> to that of <i>y</i>. The two views can have quite different embeddings even when the prediction is exact.</p>
     </div>
   </div>
-  <p class="caption">红框是计算损失的位置。见 <a href="https://arxiv.org/abs/2301.08243">I-JEPA</a> 图 2。</p>
-  <h3>I-JEPA 的做法</h3>
+
+  <h3>Predicting a missing patch</h3>
   <div class="two">
     <div>
-      <a class="image-popup" href="{{ figures }}ijepa.webp"><img alt="I-JEPA 流程图" decoding="async" height="860" loading="lazy" src="{{ figures }}ijepa.webp" width="892"></a>
+      <a class="image-popup" href="{{ figures }}ijepa.webp"><img src="{{ figures }}ijepa.webp" alt="I-JEPA predicts the features of masked blocks from visible patches and target positions." width="892" height="860" decoding="async" loading="lazy"></a>
     </div>
     <div>
-      <p>先遮住若干图块，编码器只看剩下的部分。predictor 拿到这部分的表征和目标块的位置，预测目标块的表征，再和目标编码器的输出算 L2 距离。</p>
-      <p>目标编码器是上下文编码器的滑动平均，不接收梯度。predictor 和编码器一起训练，预训练结束后就不用了。</p>
+      <p>In I-JEPA, the context encoder sees only the visible patches. The predictor receives their embeddings and the positions of the missing patches. For each position, it predicts the feature vector that a second encoder extracts from the full image.</p>
+      <p>The loss measures the L2 distance between these vectors. Gradients update the context encoder and the predictor. The target encoder follows an exponential moving average of the context encoder’s weights. After pretraining, the predictor is discarded.</p>
     </div>
   </div>
-  <h3>下游任务表现</h3>
-  <p>预训练后冻结编码器，只训练一个线性分类器。I-JEPA 的分类比 MAE 好，深度估计比 DINO 和 iBOT 好。</p>
+
+  <p>To measure what the encoder retains, Assran et al. freeze its weights and train a linear classifier on its output. With the same ViT-H/14 backbone, I-JEPA reaches 87.5% on CIFAR-100 and MAE reaches 77.3%. On CLEVR, MAE is better at counting objects, 90.5% to 86.7%. Both score 72.4% on depth estimation, ahead of DINO and iBOT.</p>
   <div class="illustration wide-figure">
-    <a class="image-popup" href="{{ figures }}tab-ijepa.webp"><img alt="I-JEPA 论文表 3 和表 4：分类、计数和深度估计的线性评估结果" decoding="async" height="417" loading="lazy" src="{{ figures }}tab-ijepa.webp" width="2014"></a>
+    <a class="image-popup" href="{{ figures }}tab-ijepa.webp"><img src="{{ figures }}tab-ijepa.webp" alt="I-JEPA and MAE linear probe accuracies on three classification datasets and two CLEVR tasks." width="2014" height="417" decoding="async" loading="lazy"></a>
   </div>
-  <p class="caption">I-JEPA 表 3、表 4。左边是分类，右边是计数（Clevr/Count）和深度估计（Clevr/Dist）。MAE 属于重建，DINO 和 iBOT 属于表征对齐。</p>
+  <p class="caption">I-JEPA, Tables 3 and 4. The left table covers image classification. The right covers object count and the distance to the nearest object.</p>
 </section>
 
 <section id="collapse">
-  <h2>为什么表征会坍缩？</h2>
-  <h3>预测目标来自真实数据</h3>
-  <p>监督学习、BERT、GPT、MAE、Diffusion</p>
-  <p class="flow">输入 x → <b>编码器</b> → 表征 → <b>解码器或分类头</b> → 预测<br>对比目标　<strong class="blue">真实的词、像素、标签</strong></p>
-  <h3>预测目标由模型自己生成</h3>
-  <p>JEPA、SimCLR、DINO、CLIP</p>
-  <p class="flow">输入 x → <b>编码器</b> → 表征 → <b>predictor（可选）</b> → 预测<br>对比目标　<strong class="red">y 的表征，也由编码器算出</strong></p>
-  <h3>如果编码器对所有输入都输出同一个向量</h3>
-  <div class="illustration wide-figure">
-    <a class="image-popup" href="{{ figures }}tab-collapse.webp"><img alt="编码器输出同一个向量时的损失：标签、词、像素和加负样本时损失都高；只在表征上计算且不加约束时，损失为 0" decoding="async" height="535" loading="lazy" src="{{ figures }}tab-collapse.webp" width="1720"></a>
+  <h2>Why a constant embedding can give zero loss</h2>
+  <p>Consider an encoder that outputs the same vector <i>c</i> for every patch of every image. A predictor that always returns <i>c</i> now has zero error. This is complete representation collapse.</p>
+  <p>Now take two images with different class labels. A classifier that sees only <i>c</i> has to give both images the same probabilities. It cannot classify both correctly.</p>
+  <div class="comparison" role="region" aria-label="Effect of constant embeddings on five training objectives" tabindex="0">
+    <table>
+      <caption>What happens when every input maps to the same vector?</caption>
+      <thead>
+        <tr><th scope="col">Target</th><th scope="col">Prediction with a constant code</th><th scope="col">Loss</th></tr>
+      </thead>
+      <tbody>
+        <tr><th scope="row">Class label</th><td>One class distribution for every image</td><td>Depends on class frequencies</td></tr>
+        <tr><th scope="row">Token (BERT, GPT)</th><td>One token distribution for every context</td><td>Depends on token frequencies</td></tr>
+        <tr><th scope="row">Pixels (MAE)</th><td>The mean patch at each position under squared error</td><td>Residual pixel variance</td></tr>
+        <tr><th scope="row">Image–text match (CLIP)</th><td>Every candidate gets the same score</td><td>log <i>N</i> for <i>N</i> candidates</td></tr>
+        <tr><th scope="row">Unconstrained JEPA target</th><td>Both the prediction and the target equal <i>c</i></td><td><strong>Zero</strong></td></tr>
+      </tbody>
+    </table>
   </div>
-  <h3>损失算在表征空间里，怎么防止坍缩</h3>
-  <dl>
-    <div>
-      <dt>负样本</dt>
-      <dd>SimCLR、CLIP 拉远不配对样本的表征。</dd>
-    </div>
-    <div>
-      <dt>教师和学生网络</dt>
-      <dd>DINO、I-JEPA 使用两个不对称的分支。</dd>
-    </div>
-    <div>
-      <dt>约束方差和协方差</dt>
-      <dd>VICReg 要求每一维有足够的方差，且各维互不相关。</dd>
-    </div>
-    <div>
-      <dt>加入下游任务损失</dt>
-      <dd>不会完全坍缩，但可能只留下任务用得到的维度，见下面第二幅图。</dd>
-    </div>
-  </dl>
-  <h3>四种损失训练出的表征</h3>
+
+  <p>SimCLR and CLIP use negative pairs, so a correct match has to score higher than its alternatives. I-JEPA and DINO update their teacher and student networks differently. VICReg penalises low variance in each coordinate and large covariances between coordinates.</p>
+
+  <h3>Four losses on the same data</h3>
+  <p>Adding a binary classification loss rules out a constant solution in the example below. The encoder can still get by with one coordinate. The last two plots use SIGReg, a penalty that encourages the embeddings to follow a standard Gaussian distribution.</p>
   <div class="four">
     <figure>
-      <img alt="所有点缩成一点" decoding="async" height="324" loading="lazy" src="{{ figures }}prediction-only.svg" width="464">
-      <h4>只有预测损失</h4>
-      <p>所有图片映射到同一点，损失接近 0</p>
+      <img src="{{ figures }}prediction-only.svg" alt="The embeddings of all 56 examples coincide." width="464" height="324" decoding="async" loading="lazy">
+      <h4>Prediction only</h4>
+      <p>All points converge to one location.</p>
     </figure>
     <figure>
-      <img alt="点缩成一条线" decoding="async" height="324" loading="lazy" src="{{ figures }}prediction-task.svg" width="464">
-      <h4>预测＋下游任务</h4>
-      <p>表征退化成一条线，只能区分两类</p>
+      <img src="{{ figures }}prediction-task.svg" alt="The points form a line with the two classes at opposite ends." width="464" height="324" decoding="async" loading="lazy">
+      <h4>Prediction + class label</h4>
+      <p>One axis separates the classes.</p>
     </figure>
     <figure>
-      <img alt="点散开，同图的点离得远" decoding="async" height="324" loading="lazy" src="{{ figures }}sigreg-only.svg" width="464">
-      <h4>只有 SIGReg</h4>
-      <p>整体分散，但同一张图的点相距较远</p>
+      <img src="{{ figures }}sigreg-only.svg" alt="The cloud fills two dimensions, with long lines connecting views of each example." width="464" height="324" decoding="async" loading="lazy">
+      <h4>SIGReg only</h4>
+      <p>Views of the same example drift apart.</p>
     </figure>
     <figure>
-      <img alt="同图的点聚拢，整体散成圆" decoding="async" height="324" loading="lazy" src="{{ figures }}prediction-sigreg.svg" width="464">
-      <h4>预测＋SIGReg</h4>
-      <p>LeJEPA：同一张图的点靠近，整体接近高斯</p>
+      <img src="{{ figures }}prediction-sigreg.svg" alt="Each group of four points clusters together within a roughly circular cloud." width="464" height="324" decoding="async" loading="lazy">
+      <h4>Prediction + SIGReg</h4>
+      <p>Each group stays close while the groups spread out.</p>
     </figure>
   </div>
-  <p class="caption">同一个小模型用四种损失训练的结果，数据是随机生成的。相连的 4 个点来自同一张图，颜色越近内容越像，暖色和冷色各是一类。SIGReg 是下一节要讲的正则项。</p>
+  <p class="caption">Each run starts with the same linear map from six dimensions to two. Thin lines connect the four noisy views of each of 56 synthetic examples to their mean. Warm and cool colours mark the two classes.</p>
 </section>
 
 <section id="method">
-  <h2>LeJEPA：让表征服从各向同性高斯</h2>
-  <p>Balestriero 和 LeCun 在 2025 年 11 月提出的 <a href="https://arxiv.org/abs/2511.08544">LeJEPA</a> 去掉了教师和学生网络、stop-gradient 和 predictor，只剩两项损失。</p>
+  <h2>The two terms in LeJEPA’s loss</h2>
+  <p>In <a href="https://arxiv.org/abs/2511.08544">LeJEPA</a>, Balestriero and LeCun use one encoder for all crops of an image. The prediction term pulls together the embeddings of crops from the same image. SIGReg controls how the embeddings are distributed across images.</p>
   <div class="equation">
-    <p>损失 = (1 − λ) × <strong class="blue">预测损失</strong> + λ × <strong class="red">SIGReg</strong></p>
-    <p><span class="blue">预测损失</span>让同一张图的不同视图靠近，<span class="red">SIGReg</span> 让整体分布接近高斯。</p>
+    <p>Loss = (1 − λ) × <strong class="blue">prediction loss</strong> + λ × <strong class="red">SIGReg</strong></p>
   </div>
-  <h3>预测损失</h3>
-  <p>每张图裁出 2 个大视图和 6 个小视图，每个视图的表征都要接近两个大图表征的平均值。例如大图的表征是 1.0 和 1.2，平均值为 1.1，小图是 0.5，这一项就是 (0.5 − 1.1)² = 0.36。</p>
-  <h3>为什么是各向同性高斯</h3>
+  <p>For each image, the mean embedding of two large crops serves as the target for every crop, large or small. The prediction loss averages the squared errors over crops and coordinates. If one coordinate takes values 1.0 and 1.2 on the large crops, its centre is 1.1. A small crop with value 0.5 contributes (0.5 − 1.1)² = 0.36 on that coordinate. Gradients flow through both the target and the individual embeddings. This removes the need for a separate predictor or a moving-average teacher.</p>
+
+  <h3>Why an isotropic Gaussian?</h3>
+  <p>Before we know the downstream task, we have little reason to favour one direction in the embedding space over another. An isotropic Gaussian gives every direction the same variance. The figure below shows how the choice affects a linear classifier fitted with few labels.</p>
   <div class="illustration">
-    <a class="image-popup" href="{{ figures }}decision-boundaries.webp"><img alt="左图各向同性，分界线集中；右图被拉长，分界线分散" decoding="async" height="923" loading="lazy" src="{{ figures }}decision-boundaries.webp" width="1663"></a>
+    <a class="image-popup" href="{{ figures }}decision-boundaries.webp"><img src="{{ figures }}decision-boundaries.webp" alt="Fitted boundaries cluster around the true boundary for isotropic features and fan out for anisotropic features." width="1663" height="923" decoding="async" loading="lazy"></a>
   </div>
-  <p>绿线是真实分界线。每条紫线用另外抽的 100 个样本训练得到。右图表征各向异性，紫线散得很开，方差约为左图的 14 倍。预训练时还不知道下游任务是什么，选各向同性更稳妥。</p>
-  <h3>SIGReg：投影到一维后检验高斯性</h3>
+  <p class="caption">The green line is the true decision boundary. Each purple line comes from a fresh sample of 100 points. In this example, the variance of the fitted coefficients rises from 0.0056 to 0.0801 when the distribution is stretched, a factor of about 14.</p>
+
+  <h3>Testing one direction at a time</h3>
+  <p>The KL penalty in a variational autoencoder typically pulls each input’s approximate posterior towards a Gaussian prior. SIGReg applies a Gaussian constraint across examples. Its main computational problem is to test a distribution in hundreds of dimensions using one minibatch.</p>
+  <p>Project a batch of embeddings onto a unit vector. If the embeddings follow a standard multivariate Gaussian, the projected values follow a standard one-dimensional Gaussian. The converse holds when this is true in every direction.</p>
   <div class="illustration">
-    <a class="image-popup" href="{{ figures }}teaser-manifold-1.webp"><img alt="左为表征分布和三个投影方向，右为各方向的密度与标准高斯的差异" decoding="async" height="1038" loading="lazy" src="{{ figures }}teaser-manifold-1.webp" width="2000"></a>
+    <a class="image-popup" href="{{ figures }}teaser-manifold-1.webp"><img src="{{ figures }}teaser-manifold-1.webp" alt="Three projections of an embedding distribution, each compared with a standard Gaussian." width="2000" height="1038" decoding="async" loading="lazy"></a>
   </div>
-  <p>随机选一个方向，把一个 batch 的表征投影上去，和标准高斯比较，图中灰色面积就是差异。只要每个方向的投影都是标准高斯，整体就是各向同性高斯。训练时每一步重新采样 1024 个方向，论文推荐 λ = 0.05，batch 不小于 128。</p>
-  <h3>为什么要投影很多个方向</h3>
-  <p>论文举了一个 X 形分布的例子。它在横轴和纵轴上的边缘分布都是标准高斯，只检验这两个方向会漏掉它。</p>
+  <p class="caption">The shaded areas illustrate how the projected distributions differ from the target. Sketched Isotropic Gaussian Regularization (SIGReg) measures the discrepancy with the Epps–Pulley test and averages it over randomly sampled directions.</p>
+  <p>The coordinate axes alone can be misleading. Take a standard normal variable <i>X</i> and flip a fair coin to set <i>Y</i> equal to <i>X</i> or −<i>X</i>. Each coordinate is standard normal. Their covariance is zero. Yet all the points lie on two diagonal lines. Project onto the direction (1, 1) and half the points land exactly at zero.</p>
   <div class="illustration wide-figure">
-    <a class="image-popup" href="{{ figures }}x-slicing.webp"><img alt="LeJEPA 原图：X 形分布的边缘直方图、密度与 10 个投影方向、各方向的投影分布、各检验统计量" decoding="async" height="488" loading="lazy" src="{{ figures }}x-slicing.webp" width="2118"></a>
+    <a class="image-popup" href="{{ figures }}x-slicing.webp"><img src="{{ figures }}x-slicing.webp" alt="Both coordinate histograms look Gaussian. Projections near the diagonals of the X have a sharp central peak." width="2118" height="488" decoding="async" loading="lazy"></a>
   </div>
-  <dl>
-    <div>
-      <dt>左一：横轴和纵轴</dt>
-      <dd>两个坐标的直方图几乎重合，都接近标准高斯。</dd>
-    </div>
-    <div>
-      <dt>左二：10 个投影方向</dt>
-      <dd>箭头在 0° 到 180° 之间均匀分布，颜色与后两幅图对应。</dd>
-    </div>
-    <div>
-      <dt>左三：每个方向的投影</dt>
-      <dd>i:2 和 i:7 大致沿着 X 的两条臂，投影后在 0 附近出现尖峰。</dd>
-    </div>
-    <div>
-      <dt>右一：检验值</dt>
-      <dd>星形是 LeJEPA 采用的 Epps-Pulley，在 i:2 和 i:7 处最大，在横轴方向接近 0。</dd>
-    </div>
-  </dl>
-  <p class="caption">LeJEPA 图 5</p>
+  <p class="caption">LeJEPA, Figure 5. In this noisy version of the X, projections 2 and 7 have the sharpest peaks. The stars in the rightmost panel mark the Epps–Pulley statistic.</p>
+  <p>LeJEPA resamples the directions at each step. The authors suggest starting with 1,024 directions, λ = 0.05 and a batch size of at least 128. Their ViT configuration uses two global crops and eight local crops per image.</p>
 </section>
 
 <section id="exp">
-  <h2>LeJEPA 的实验结果</h2>
+  <h2>Linear probes and transfer</h2>
   <div class="pair">
     <div>
-      <a class="image-popup" href="{{ figures }}performance-vs-lambda.webp"><img alt="准确率随 λ 变化" decoding="async" height="1176" loading="lazy" src="{{ figures }}performance-vs-lambda.webp" width="1677"></a>
-      <h3>λ 不用细调</h3>
-      <p>8 个视图时，λ 从 0.01 到 0.1，准确率都在 83% 以上。</p>
+      <a class="image-popup" href="{{ figures }}performance-vs-lambda.webp"><img src="{{ figures }}performance-vs-lambda.webp" alt="ImageNet-100 accuracy for ResNet-50 as the SIGReg weight varies with two, four or eight views." width="1677" height="1176" decoding="async" loading="lazy"></a>
+      <h3>Choosing λ</h3>
+      <p>With eight views, ResNet-50 stays above 83% top-1 accuracy on ImageNet-100 as λ varies from 0.01 to 0.1.</p>
     </div>
     <div>
-      <a class="image-popup" href="{{ figures }}selection.webp"><img alt="两项损失与准确率的关系" decoding="async" height="926" loading="lazy" src="{{ figures }}selection.webp" width="1180"></a>
-      <h3>看训练损失就能挑模型</h3>
-      <p>两项损失越低，准确率越高，相关系数约 0.85。</p>
+      <a class="image-popup" href="{{ figures }}selection.webp"><img src="{{ figures }}selection.webp" alt="The highest ImageNet-1K probe accuracies cluster where both prediction loss and SIGReg are low." width="1180" height="926" decoding="async" loading="lazy"></a>
+      <h3>Selecting a model</h3>
+      <p>The red points in the lower left have the highest linear probe accuracy. Across runs, the paper reports a Spearman correlation of about 0.85 in magnitude between training loss and accuracy.</p>
     </div>
   </div>
-  <h3>小数据集上，从头训练比迁移好</h3>
-  <p>Galaxy10 只有 1.1 万张星系图。LeJEPA 直接在上面从头训练，准确率 78.2%，DINOv3 迁移过来是 71.4%。</p>
+
+  <h3>Pretraining on 11,000 galaxy images</h3>
+  <p>Galaxy10 classifies galaxies by shape. With all training labels available, a linear classifier on a frozen ResNet-34 pretrained with LeJEPA on Galaxy10 reaches 78.2%. The same evaluation on a frozen DINOv3 ViT-S pretrained on natural images gives 71.4%. Fine-tuning both backbones narrows the gap to 83.3% versus 81.6%.</p>
   <div class="illustration wide-figure">
-    <a class="image-popup" href="{{ figures }}galaxy10.webp"><img alt="Galaxy10 上准确率随每类样本数变化" decoding="async" height="689" loading="lazy" src="{{ figures }}galaxy10.webp" width="2000"></a>
+    <a class="image-popup" href="{{ figures }}galaxy10.webp"><img src="{{ figures }}galaxy10.webp" alt="Galaxy10 accuracy by number of labels per class, with full fine-tuning on the left and frozen encoders on the right." width="2000" height="689" decoding="async" loading="lazy"></a>
   </div>
-  <p class="caption">橙色系是只用 Galaxy10 训练的 LeJEPA，蓝色系是用大规模自然图像预训练的 DINOv2/v3。</p>
-  <h3>ImageNet-1K 上和 I-JEPA 差不多</h3>
-  <p>比较 LeJEPA ViT-L 和 I-JEPA ViT-H，LeJEPA 用了大约一半的参数、三分之一的训练轮数，8 个数据集的平均准确率（最右一列）很接近。</p>
+  <p class="caption">The orange curves show in-domain pretraining with LeJEPA. The blue curves show transfer from DINOv2 and DINOv3. See <a href="https://arxiv.org/html/2511.08544v3">LeJEPA, Figure 12 and Table 3</a>.</p>
+
+  <h3>Transfer from ImageNet-1K</h3>
+  <p>With ten labels per class, LeJEPA ViT-L averages 60.95% accuracy across eight datasets and I-JEPA ViT-H averages 60.51%. LeJEPA uses 304 million parameters and 100 pretraining epochs. I-JEPA uses 632 million and 300 epochs.</p>
   <div class="illustration wide-figure">
-    <a class="image-popup" href="{{ figures }}tab-lejepa.webp"><img alt="LeJEPA 论文表 2：8 个数据集上每类 1 张、10 张和全部样本的分类准确率" decoding="async" height="944" loading="lazy" src="{{ figures }}tab-lejepa.webp" width="2122"></a>
+    <a class="image-popup" href="{{ figures }}tab-lejepa.webp"><img src="{{ figures }}tab-lejepa.webp" alt="Transfer accuracy across eight datasets with one, ten or all labelled examples per class." width="2122" height="944" decoding="async" loading="lazy"></a>
   </div>
-  <p class="caption">LeJEPA 图 8、10、12，表 2、3</p>
+  <p class="caption">LeJEPA, Table 2. The average hides some large differences. At ten shots, LeJEPA leads by 7.04 points on textures (DTD), while I-JEPA leads by 6.23 points on pet breeds.</p>
 </section>
 
 <section id="next">
-  <h2>JEPA 用在语言模型上</h2>
-  <h3>LLM-JEPA：微调时加入 JEPA 损失</h3>
-  <p>一段自然语言描述和它对应的代码，可以看作同一内容的两个视图。<a href="https://arxiv.org/abs/2509.14252">LLM-JEPA</a> 保留预测下一个词的损失，再加一项：由文本的表征预测代码的表征。编码器和 predictor 都是 LLM 自己，没有额外的网络。</p>
+  <h2>Predicting code from a description</h2>
+  <p>A question about a database and the SQL query that answers it are two views of the same task. <a href="https://arxiv.org/abs/2509.14252">Huang et al.</a> use this pairing in LLM-JEPA. During fine-tuning, the model learns to generate the answer token by token and to predict the embedding of the answer from the question.</p>
   <div class="illustration wide-figure">
-    <a class="image-popup" href="{{ figures }}llm-jepa.webp"><img alt="左：由文本表征预测代码表征；右：自然语言转正则表达式和转 SQL 的样例" decoding="async" height="583" loading="lazy" src="{{ figures }}llm-jepa.webp" width="1664"></a>
+    <a class="image-popup" href="{{ figures }}llm-jepa.webp"><img src="{{ figures }}llm-jepa.webp" alt="LLM-JEPA predicts code embeddings from text. The examples pair descriptions with a regular expression and a SQL query." width="1664" height="583" decoding="async" loading="lazy"></a>
   </div>
-  <p class="caption">LLM-JEPA 图 2。左边是方法，右边是两个任务的样例。</p>
-  <h3>微调后的准确率（%）</h3>
-  <p>模型、数据和学习率都相同，只比较加不加 JEPA 损失。每组上面一行只用原损失，下面一行加入 JEPA 损失。第一张表换模型，任务都是自然语言转正则。第二张表换任务，模型都是 Llama-3.2-1B。</p>
+  <p class="caption">LLM-JEPA, Figure 2. The same language model encodes both views. Appending <i>k</i> predictor tokens to the prompt lets the model use the final hidden state as its prediction.</p>
+
+  <h3>How much does the extra loss help?</h3>
+  <p>On the synthetic regular expression task, Llama-3.2-1B-Instruct improves from 57.29% to 71.46% exact match, a gain of 14.17 percentage points. OLMo starts at 87.09% and gains 0.43 points. All four models improve.</p>
   <div class="illustration wide-figure">
-    <a class="image-popup" href="{{ figures }}tab-llm12.webp"><img alt="LLM-JEPA 论文表 12：四个模型在 NL-RX-SYNTH 上的准确率" decoding="async" height="463" loading="lazy" src="{{ figures }}tab-llm12.webp" width="1674"></a>
+    <a class="image-popup" href="{{ figures }}tab-llm12.webp"><img src="{{ figures }}tab-llm12.webp" alt="Exact match on NL-RX-SYNTH improves for Llama, Gemma, OpenELM and OLMo with the JEPA loss." width="1674" height="463" decoding="async" loading="lazy"></a>
   </div>
+  <p>The next experiment uses Llama-3.2-1B-Instruct on three other tasks. Accuracy rises by 8.45 points on human-written descriptions of regular expressions, 4.00 on GSM8K and 3.03 on Spider.</p>
   <div class="illustration wide-figure">
-    <a class="image-popup" href="{{ figures }}tab-llm13.webp"><img alt="LLM-JEPA 论文表 13：Llama-3.2-1B 在三个数据集上的准确率" decoding="async" height="371" loading="lazy" src="{{ figures }}tab-llm13.webp" width="1530"></a>
+    <a class="image-popup" href="{{ figures }}tab-llm13.webp"><img src="{{ figures }}tab-llm13.webp" alt="Llama accuracy with and without the auxiliary loss on NL-RX-TURK, GSM8K and Spider." width="1530" height="371" decoding="async" loading="lazy"></a>
   </div>
-  <p>七组都有提高，最多 14.17 个百分点。OLMo 的基线已经有 87%，只提高了 0.43 个百分点。</p>
-  <p class="caption">LLM-JEPA 表 12、表 13。每组运行 5 次取平均。学习率按原损失的最优结果选，JEPA 损失的权重和 predictor 长度另外调过。</p>
-  <h3>用在文本上要注意什么</h3>
-  <p>原损失不能去掉。它的目标是真实的词，能防止坍缩。论文的消融实验里，只用 JEPA 损失时模型输出全是空的，准确率为 0。</p>
-  <p>文本还有一个特有的麻烦：同一个空可以填好几个词，它们的表征差别很大，模型容易去预测平均值，最后坍缩。<a href="https://arxiv.org/abs/2607.23531">The JEPA Paradox in Language</a> 专门讨论了这个问题。</p>
-  <p>用哪一层的表征也有讲究。LLM 最后一层接一个线性层就是下一个词的概率，所以更偏向预测下一个词。<a href="https://arxiv.org/abs/2502.02013">Layer by Layer</a> 在 32 个嵌入任务上发现，中间层往往更好。</p>
+  <p class="caption">LLM-JEPA, Tables 12 and 13. Each comparison uses the baseline’s best learning rate. The authors tune the JEPA weight and the number of predictor tokens separately and report means over five runs.</p>
+
+  <p>In the NL-RX-SYNTH ablation, the authors set the weight on next-token prediction to zero. The model then returns an empty string for every prompt. The embedding loss alone gives it no direct feedback on which characters to generate.</p>
+
+  <h3>When several words fit</h3>
+  <p>Both “bag” and “pocket” complete the sentence “She put the keys in her ___.” A predictor trained with squared error minimises its expected loss at the conditional mean of the possible target embeddings. That mean can lie far from either word. <a href="https://arxiv.org/abs/2607.23531">Dinh and Vo</a> study how this ambiguity contributes to collapse in masked text prediction.</p>
+  <p>The layer also matters. The last hidden state feeds directly into the next-token classifier. In <a href="https://arxiv.org/abs/2502.02013">a study of 32 text embedding tasks</a>, Skean et al. often obtained better features from intermediate layers.</p>
 </section>
 
 <section id="think">
-  <h2>跨模态对齐与表征的信息损失</h2>
-  <h3>没有配对数据，语言和视觉为什么也能对齐？</h3>
-  <p>柏拉图表征假说认为，图像和文本描述的是同一个世界，模型越强，不同模态的表征越接近。</p>
-  <p><a href="https://arxiv.org/abs/2610.39302">Balestriero 和 LeCun</a> 给出了一个成立的条件：正样本要是对同一场景的两次观察，比如描述同一张图的两句话，论文叫“好视图”。这时各模态分别训练 JEPA，学到的表征只差一个旋转。</p>
-  <p>预测下一个词相当于拿同一文档的不同部分作正样本，论文叫“坏视图”。要达到同样的对齐程度，好视图需要的训练样本只有它的 1/42。</p>
-  <h3>不坍缩的表征就一定有用吗？</h3>
-  <p>不一定。背景往往比任务变量好预测，模型可能只留下背景、丢掉任务变量，损失照样最低。<a href="https://arxiv.org/abs/2612.26987">这篇论文的作者</a>构造了一个例子，用原始输入时准确率是 99%，换成损失最优的表征后只有 1%。</p>
-  <p>Balestriero 的回应是，只要表征有损，总能构造出一个让它失败的任务，所以要看丢掉的信息在实际任务里用不用得上。</p>
-  <p>构造例子的那篇论文还证明，在一定条件下，把预测目标换成真实的未来数据，不同状态就不会被合并，和前面坍缩那一节的结论一致。</p>
+  <h2>Which information survives pretraining?</h2>
+  <p>Two captions of the same photograph may share few words. They still describe the same scene. Two consecutive paragraphs can share most of their vocabulary while describing different events. The choice of positive pairs tells a JEPA which features it can expect to predict across views.</p>
+  <p><a href="https://arxiv.org/abs/2610.39302">Balestriero and LeCun</a> give conditions under which JEPAs trained separately on images and text recover the same representation up to a rotation. The positive pairs within each modality must be observations of the same scene. On the same corpus, next-token prediction required 42 times as many training examples as the paired-caption model to reach the same alignment score with vision.</p>
+
+  <h3>A predictable background</h3>
+  <p>Imagine that the background of a scene changes slightly less often than the object we care about. The background is then easier to predict. An encoder that keeps only the background can still produce a wide range of embeddings.</p>
+  <p><a href="https://arxiv.org/abs/2612.26987">Tianhao Chen</a> constructs a process with this property. Given the raw input, the best classifier predicts the next class with 99% accuracy. Given any globally optimal code for the two-view LeJEPA objective in the example, it achieves 1%, chance performance over 100 classes. The codes vary with the background. They carry no information about the class.</p>
+  <p>For any lossy encoder, we can construct a task that asks for the information it discarded. What makes this example interesting is that Chen fixes the task in advance. He also shows when predicting a fixed future observation forces an encoder to distinguish every state.</p>
 </section>
 
 <section id="logic">
-  <h2>怎样把语言对齐到 JEPA 的表征空间？</h2>
-  <h3>从图像表征到世界模型</h3>
-  <p>I-JEPA 由图像的一部分预测另一部分，世界模型由当前状态和动作预测下一步，损失都算在表征空间里。<a href="https://arxiv.org/abs/2603.19312">LeWorldModel</a> 用的就是 LeJEPA 的两项损失。</p>
-  <p class="flow">现在的画面 → <b>编码器</b> → 表征 z ＋ 动作 → <b>predictor</b> → 预测的 z<br>对比目标　<strong class="red">下一步画面的表征</strong></p>
-  <p>这个空间里只有画面和动作。想用一句话指定目标，就得把句向量也对齐进来。</p>
-  <h3>用语言预测表征的变化</h3>
-  <p><a href="https://github.com/vanwayplus/open_solved_jepa">open_solved_jepa</a> 是一份社区复现。它把指令对齐到画面表征的变化量 Δz。</p>
-  <div class="illustration wide-figure">
-    <a class="image-popup" href="{{ figures }}language-alignment.svg"><img alt="简图：画面经编码器相减得到真实的 Δz；句子减去平均向量后结合当前 z 预测 Δz；动作头根据预测的 Δz 和当前 z 输出动作" decoding="async" height="280" loading="lazy" src="{{ figures }}language-alignment.svg" width="960"></a>
+  <h2>Aligning an instruction with a change in state</h2>
+  <p>I-JEPA predicts a missing part of an image from the visible part. An action-conditioned world model predicts how the scene will look after an action. <a href="https://arxiv.org/abs/2603.19312">LeWorldModel</a> predicts the next frame’s embedding and applies SIGReg to the visual embeddings.</p>
+  <p>For control, we usually know the desired change and need to find the action. A robot told to open a box has to infer that change from a sentence.</p>
+
+  <h3>What should “open” predict?</h3>
+  <p>Let <i>z</i><sub>t</sub> denote the current frame’s embedding and <i>z</i><sub>t+τ</sub> the embedding a few frames later. The <a href="https://github.com/vanwayplus/open_solved_jepa">open_solved_jepa</a> community reproduction uses their difference as the training target for language.</p>
+  <div class="equation">
+    <p>Δ<i>z</i><sub>t</sub> = <i>z</i><sub>t+τ</sub> − <i>z</i><sub>t</sub></p>
   </div>
-  <p class="caption">蓝色是画面和动作，粉色是语言。虚线表示当前的 z 也会输入对齐头和动作头，对齐头的梯度不回传到编码器。</p>
+  <p>Any component shared by the two embeddings cancels. Swapping the frames negates the displacement. For the white box, one ordering describes the lid going up and the other describes it going down.</p>
   <div class="illustration wide-figure">
-    <a class="image-popup" href="{{ figures }}repro-arch.webp"><img alt="复现仓库的架构图：左侧比较静态对齐和切空间对齐，右侧为画面、语言两路和动作头的完整流程" decoding="async" height="1074" loading="lazy" src="{{ figures }}repro-arch.webp" width="2600"></a>
+    <a class="image-popup" href="{{ figures }}language-alignment.svg"><img src="{{ figures }}language-alignment.svg" alt="During training the model compares the observed change in visual embeddings with the change predicted from the current state and instruction. The action head uses the prediction at test time." width="1060" height="296" decoding="async" loading="lazy"></a>
   </div>
-  <dl>
-    <div>
-      <dt>左侧：两种对齐方式</dt>
-      <dd>上图把句子和画面表征 z 对齐，“打开抽屉”和“关上抽屉”的表征会混在一起。下图和变化量 Δz 对齐，方向代表任务，长度代表速度，相反的指令方向也相反。</dd>
-    </div>
-    <div>
-      <dt>蓝色：画面</dt>
-      <dd>编码器分别得到当前和之后画面的表征，相减得到 Δz。这一路不使用文本。</dd>
-    </div>
-    <div>
-      <dt>紫色：语言</dt>
-      <dd>冻结的 SigLIP 提取句向量，减去平均向量后，与当前的 z 一起预测 Δz。sg 表示梯度不回传到画面编码器。</dd>
-    </div>
-    <div>
-      <dt>绿色：动作</dt>
-      <dd>测试时用语言预测的 Δz 代替真实的 Δz，动作头直接输出动作，省去搜索，单次推理 1.62 毫秒。</dd>
-    </div>
-  </dl>
-  <h3>和画面表征 z 对齐，效果不好</h3>
-  <p>句向量直接对齐画面表征后，不同物体的表征会混到一起，多物体任务的成功率只有 6.7%。所以复现里 z 只用画面和动作训练，语言部分的梯度不回传。</p>
-  <h3>改成和变化量 Δz 对齐</h3>
-  <p>“打开盒子”说的是盒子从关到开，对应的是 Δz ＝ 之后的 z − 现在的 z。背景没动，相减时就抵消了。</p>
-  <h3>句向量里名词的影响太大</h3>
-  <p>“打开白盒子”和“关上白盒子”的 SigLIP 句向量，余弦相似度高达 0.925。减去所有指令的平均向量，去掉共有的部分，动词的差别才显出来。</p>
+  <p class="caption">The upper path computes the training target from two frames. The lower path predicts it from language and the current frame. Dashed grey lines carry the current state to both heads. The alignment loss leaves the visual encoder unchanged.</p>
+
+  <h3>Why centre the text embeddings?</h3>
+  <p>“Open the white box” and “close the white box” differ by a single verb. The reproduction reports cosine similarities of 0.925 to 0.985 for such pairs in the frozen SigLIP text encoder.</p>
   <div class="illustration vectors">
-    <a class="image-popup" href="{{ figures }}centered-vectors.svg"><img alt="左：两个句向量几乎重合，中间是共有部分；右：减去共有部分后方向相反" decoding="async" height="210" loading="lazy" src="{{ figures }}centered-vectors.svg" width="760"></a>
+    <a class="image-popup" href="{{ figures }}centered-vectors.svg"><img src="{{ figures }}centered-vectors.svg" alt="Two nearly parallel instruction vectors point in different directions after subtracting the mean training instruction embedding." width="800" height="210" decoding="async" loading="lazy"></a>
   </div>
-  <h3>由 Δz 预测动作</h3>
-  <p>模型先由句子和当前画面预测 Δz，再交给动作头输出动作。动作头用的是已经公开的 <a href="https://arxiv.org/abs/2607.26056">INTACT</a>。</p>
-  <h3>实验结果（成功率，%）</h3>
-  <h4>LIBERO，40 个机械臂任务</h4>
+  <p>Subtracting the mean embedding of the training instructions shifts the origin. It leaves the distance between the two vectors unchanged, but it can change their angle considerably. A small difference between the verbs can then account for a large part of each centred vector.</p>
+
+  <p>The alignment head takes the centred text vector and the current visual state and predicts Δ<i>z</i>. At test time, the <a href="https://arxiv.org/abs/2607.26056">INTACT</a> action head uses this prediction, the current state and the previous action to produce a sequence of robot actions in one pass.</p>
   <div class="illustration wide-figure">
-    <a class="image-popup" href="{{ figures }}tab-libero.webp"><img alt="仓库原表：LIBERO 40 个任务上各方法的成功率" decoding="async" height="1156" loading="lazy" src="{{ figures }}tab-libero.webp" width="2024"></a>
+    <a class="image-popup" href="{{ figures }}repro-arch.webp"><img src="{{ figures }}repro-arch.webp" alt="The full architecture compares static frame alignment with displacement alignment and shows the visual encoder, language branch and INTACT action head." width="2600" height="1074" decoding="async" loading="lazy"></a>
   </div>
-  <p>Centered Δz 是对齐变化量，Static Frame/Endpoint Align 是对齐画面 z。同样用 20 条示范，前者的平均成功率是 46.7%，后者是 17.5%。前五行是已发表的结果，示范更多，成功率也高得多。</p>
-  <h4>没见过的反向指令</h4>
+  <p class="caption">Full architecture from <a href="https://github.com/vanwayplus/open_solved_jepa">open_solved_jepa</a>. The repository reports 1.62 ms for the isolated action inference call on an H200 in eager mode.</p>
+
+  <h3>Success on 40 LIBERO tasks</h3>
+  <p>With 20 demonstrations per task, aligning language to a single frame achieves 17.5% mean success. Aligning centred instructions to Δ<i>z</i> raises that to 46.7%. The largest gain comes on LIBERO-Object, from 6.7% to 66.7%. On LIBERO-Spatial, static alignment does better, 36.7% versus 30.0%.</p>
   <div class="illustration wide-figure">
-    <a class="image-popup" href="{{ figures }}tab-reverse.webp"><img alt="仓库原表：各组反向指令的成功率" decoding="async" height="935" loading="lazy" src="{{ figures }}tab-reverse.webp" width="2024"></a>
+    <a class="image-popup" href="{{ figures }}tab-libero.webp"><img src="{{ figures }}tab-libero.webp" alt="LIBERO success rates across four suites. Centred displacement alignment scores 46.7% overall, visual goals 38.3% and static alignment 17.5%." width="2024" height="1156" decoding="async" loading="lazy"></a>
   </div>
-  <p>对齐 Δz 的四组平均是 75.0%，对齐画面 z 是 26.6%。最右一列“抬起／放下”没有算进平均。</p>
-  <p class="caption">表格截自 <a href="https://github.com/vanwayplus/open_solved_jepa">open_solved_jepa</a> 仓库。除第一张表的前五行外，都是作者在仿真环境中自测的。</p>
-  <h3>还做不好的情况</h3>
-  <p>训练数据里必须有反向动作。只有“打开”、没有“关上”时，反向指令的成功率是 0。</p>
-  <p>句向量不好也不行。SigLIP 里“抬起／放下”的差别和“拿起／放回”几乎正交，线性对齐头在这组指令上的成功率也是 0。</p>
-  <p>另外，模型只看当前帧，没有记忆，“先放汤，再放番茄酱”这类多步任务只成功了 23.3%。</p>
+  <p class="caption">The bottom three rows are the reproduction’s 20-demonstration runs. The first five rows are published results with 50 demonstrations per task.</p>
+
+  <h3>Reversing an instruction</h3>
+  <p>In a separate MuJoCo experiment, the authors test four pairs of commands, including “open” and “close” on a white box. The linear and bilinear heads both average 75.0% success across the four pairs. Static alignment reaches 26.6%. When the training demonstrations cover only one direction of motion, success falls to zero on all four pairs.</p>
+  <div class="illustration wide-figure">
+    <a class="image-popup" href="{{ figures }}tab-reverse.webp"><img src="{{ figures }}tab-reverse.webp" alt="Four-pair mean success is 75.0% for both centred heads and 26.6% for static alignment. The separate raise and lower test is excluded from the mean." width="2024" height="935" decoding="async" loading="lazy"></a>
+  </div>
+  <p class="caption">Both tables come from <a href="https://github.com/vanwayplus/open_solved_jepa">the reproduction repository</a>. The last column tests “raise” and “lower” separately. In SigLIP, the direction between these verbs is nearly orthogonal to the one between “pick” and “put”. The linear head scores 0% on this pair and the bilinear head scores 50%.</p>
+
+  <p>Longer tasks expose a different problem. Suppose the instruction is to put away the soup and then the tomato sauce. The correct next move depends on whether the robot has finished the first step. The policy sees one frame at a time and has no explicit memory of completed steps. Its success rate on the long-horizon LIBERO-10 suite is 23.3%.</p>
 </section>
 
 <section id="insight">
-  <h2>一些思考</h2>
-  <h3>有意识地探索和维护表征，有时能提高泛化</h3>
-  <p>任务越通用，这一点可能越有用。预训练时不知道下游要做什么，表征就不能只偏向某几个方向，LeJEPA 选各向同性高斯正是出于这个考虑。微调时也可以这样做，LLM-JEPA 多加了一项表征上的损失，七组实验的准确率都有提高。</p>
-  <h3>表征是有损压缩</h3>
-  <p>压缩总要丢信息，问题是丢掉哪些。只用任务损失训练，模型容易只留下当前任务用得到的部分，换个任务就不够用了。坍缩是最极端的情况，所有信息都丢了。</p>
-  <h3>防坍缩和常见的正则化思路相通</h3>
-  <p>KL 散度、normalization、dropout 和防坍缩的做法不同，但都是在任务目标之外再给表征加一层约束。VAE 里的 KL 散度把隐变量的分布拉向标准高斯，和 SIGReg 最像。normalization 控制表征的均值和尺度，VICReg 约束方差也是类似的想法。dropout 训练时随机丢掉一部分维度，模型就不能只依赖其中几维。</p>
+  <h2>Testing what the encoder keeps</h2>
+  <p>In the toy experiment, the label depends only on the sign of the first coordinate before noise is added. Suppose the next task asks for the sign of the second coordinate. The binary classifier had no reason to preserve it.</p>
+  <p>I would start with the fourth encoder because its outputs still vary along both axes. I would then check whether the second coordinate can actually be recovered. As Chen’s example shows, the background alone can account for all that variation.</p>
+  <p>For the white box, I would first check whether a linear probe can recover the lid angle from the frozen visual features. Then I would start the robot twice from the same half-open box, changing only “open” to “close”. If the probe recovers the angle but the robot moves the lid the same way both times, I would look at the language and action heads before changing the visual loss.</p>
 </section>
 
-<p class="credits">论文图来自 I-JEPA、LeJEPA（CC BY-SA 4.0）和 LLM-JEPA（CC BY-NC-SA 4.0），架构图来自 open_solved_jepa（MIT），均裁去白边。</p>
+<p class="credits">Figures and tables adapted from <a href="https://arxiv.org/abs/2301.08243">I-JEPA</a>, <a href="https://arxiv.org/abs/2511.08544">LeJEPA</a> (<a href="https://creativecommons.org/licenses/by-sa/4.0/">CC BY-SA 4.0</a>) and <a href="https://arxiv.org/abs/2509.14252">LLM-JEPA</a> (<a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>). The full control diagram and simulation tables are from <a href="https://github.com/vanwayplus/open_solved_jepa">open_solved_jepa</a> (MIT). Figure margins have been cropped.</p>
+<p class="byline"><em>helped by Claude opus 5.5 and GPT Astra 6.3</em></p>

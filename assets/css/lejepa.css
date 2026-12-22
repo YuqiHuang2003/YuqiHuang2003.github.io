@@ -6,11 +6,12 @@
 }
 
 .lejepa .page__content {
-  line-height: 1.85;
+  line-height: 1.68;
   overflow-wrap: anywhere;
 }
 
-.lejepa .page__content p { margin: 0 0 1em; }
+.lejepa .page__content p { margin: 0 0 1.1em; }
+.lejepa .page__content > p, .lejepa section > p { max-width: 80ch; }
 .lejepa .page__content section { scroll-margin-top: 5rem; }
 .lejepa .page__content h2 { margin: 2em 0 0.9em; }
 .lejepa .page__content h3 { margin: 1.7em 0 0.55em; font-size: 1.09em; }
@@ -33,7 +34,7 @@
 .lejepa .contents ol { margin: 0.65em 0 0; padding-left: 1.6em; }
 .lejepa .contents li { margin-bottom: 0.25em; }
 
-.lejepa :is(.three, .two, .pair, .four, dl) {
+.lejepa :is(.three, .two, .pair, .four) {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 1.2em 2em;
@@ -42,7 +43,7 @@
 
 .lejepa .three { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 1.35em; }
 .lejepa .two { align-items: center; }
-.lejepa .four { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 1em; }
+.lejepa .four { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 1.2em; }
 .lejepa .four figure { display: block; text-align: center; margin: 0; }
 .lejepa .page__content :is(.three, .pair, .four) :is(h3, h4) { margin: 0.65em 0 0.3em; }
 .lejepa .page__content :is(.two, .three, .pair, .four, .equation) p:last-child { margin: 0; }
@@ -53,22 +54,49 @@
   color: #5b6570;
 }
 
-.lejepa .page__content :is(dt, dd) { margin: 0; }
-.lejepa .page__content dd { font-size: 0.94em; }
 .lejepa .page__content .credits {
   margin-top: 2em;
   border-top: 1px solid #dce3e7;
   padding-top: 1em;
 }
 
-.lejepa .flow, .lejepa .equation {
+.lejepa .comparison {
+  margin: 1.5em 0;
+  overflow-x: auto;
+}
+
+.lejepa .comparison table {
+  min-width: 610px;
+  margin: 0;
+  font-size: 0.9em;
+  line-height: 1.45;
+  border: 0;
+}
+
+.lejepa .comparison caption {
+  text-align: left;
+  font-weight: 600;
+  margin-bottom: 0.7em;
+}
+
+.lejepa .comparison :is(td, th) {
+  padding: 0.7em 0.8em;
+  vertical-align: top;
+  border: 0;
+  border-bottom: 1px solid #dae2e6;
+}
+
+.lejepa .comparison thead { background: #f1f5f7; border: 0; }
+.lejepa .comparison tbody tr:last-child { color: #185d6c; background: #f3f9fa; }
+.lejepa .page__content .byline { font-size: 0.9em; }
+.lejepa .equation {
+  margin: 1.25em 0;
   padding: 0.8em 1em;
   border-left: 3px solid #2f7f93;
   background: #f5f8fa;
 }
 
-.lejepa .equation p:first-child { font-size: 1.12em; margin-bottom: 0.35em; }
-.lejepa .equation p:last-child { font-size: 0.9em; }
+.lejepa .equation p:first-child { font-size: 1.08em; text-wrap: balance; }
 
 .lejepa .page__content img, .lejepa .image-popup {
   display: block;
@@ -81,12 +109,18 @@
 .lejepa .pair img { aspect-ratio: 1.34; object-fit: contain; }
 .lejepa .illustration { margin: 1.2em auto; overflow-x: auto; }
 .lejepa .wide-figure .image-popup { min-width: 760px; }
-.lejepa .vectors { max-width: 760px; }
+.lejepa .image-popup[href$="language-alignment.svg"] { min-width: 850px; }
+.lejepa .vectors { max-width: 800px; }
 .lejepa .vectors .image-popup { min-width: 570px; }
 
-@media (max-width: 760px) {
-  .lejepa :is(.three, .two, .pair, dl) { grid-template-columns: 1fr; }
+@media (max-width: 1100px) {
   .lejepa .four { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .lejepa .four img { max-width: 260px; margin: auto; }
+}
+
+@media (max-width: 760px) {
+  .lejepa :is(.three, .two, .pair) { grid-template-columns: 1fr; }
+  .lejepa .four { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1.5em 0.8em; }
   .lejepa :is(.three, .two) img { max-width: 350px; margin: auto; }
   .lejepa .three img, .lejepa .pair img { aspect-ratio: auto; }
   .lejepa .page__content .equation p:first-child { font-size: 1em; }
@@ -94,6 +128,7 @@
 
 @media print {
   .lejepa .contents { display: none; }
-  .lejepa .illustration .image-popup { min-width: 0; }
+  .lejepa .comparison table { min-width: 0; }
+  .lejepa .page__content .illustration .image-popup { min-width: 0; }
   .lejepa .illustration, .lejepa figure { break-inside: avoid; }
 }
