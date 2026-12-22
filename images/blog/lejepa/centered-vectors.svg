@@ -1,0 +1,25 @@
+<svg width="760" height="210" font-family="Noto Sans SC, PingFang SC, Microsoft YaHei, sans-serif" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 210" role="img" aria-label="左：两个句向量几乎重合，中间是共有部分；右：减去共有部分后方向相反">
+<defs>
+<marker id="ab" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto">
+<path d="M0 0L10 5L0 10z" fill="#2456c7"/></marker>
+<marker id="ar" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto">
+<path d="M0 0L10 5L0 10z" fill="#d93a2b"/></marker>
+<marker id="am" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto">
+<path d="M0 0L10 5L0 10z" fill="#5d636f"/></marker></defs>
+<g stroke-width="4" fill="none">
+<path d="M30 130L239 112" stroke="#5d636f" stroke-dasharray="9 6" marker-end="url(#am)"/>
+<path d="M30 130L236 72" stroke="#2456c7" marker-end="url(#ab)"/>
+<path d="M30 130L242 152" stroke="#d93a2b" marker-end="url(#ar)"/>
+<path d="M640 105L635 32" stroke="#2456c7" marker-end="url(#ab)"/>
+<path d="M640 105L645 178" stroke="#d93a2b" marker-end="url(#ar)"/>
+</g><circle cx="640" cy="105" r="4" fill="#16181d"/>
+<path d="M430 112h70m-10-8l10 8l-10 8" stroke="#5d636f" stroke-width="2" fill="none"/>
+<g font-size="16" fill="#16181d">
+<text x="120" y="62" text-anchor="middle">打开白盒子</text>
+<text x="120" y="184" text-anchor="middle">关上白盒子</text>
+<text x="252" y="118" fill="#5d636f">共有部分</text>
+<text x="465" y="92" text-anchor="middle">减去共有部分</text>
+<text x="656" y="50">打开</text>
+<text x="664" y="180">关上</text>
+</g>
+</svg>

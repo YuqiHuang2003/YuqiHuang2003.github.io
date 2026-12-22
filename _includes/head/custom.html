@@ -47,9 +47,11 @@
 <link rel="stylesheet" href="{{ base_path }}/assets/css/academicons.css"/>
 
 
-<!-- Support for MatJax -->
+{% unless page.mathjax == false %}
+<!-- Support for MathJax -->
 <script src="https://cdnjs.cloudflare.com/polyfill/v3/polyfill.min.js?features=es6"></script>
 <script id="MathJax-script" async src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-chtml.js"></script>
+{% endunless %}
 
 {% if page.classes contains "vla-survey" %}
 <link rel="stylesheet" href="{{ '/assets/css/vla-survey.css' | relative_url }}">
@@ -57,6 +59,10 @@
 
 {% if page.classes contains "tape-project" %}
 <link rel="stylesheet" href="{{ '/assets/css/tape-project.css' | relative_url }}">
+{% endif %}
+
+{% if page.classes contains "lejepa" %}
+<link rel="stylesheet" href="{{ '/assets/css/lejepa.css' | relative_url }}">
 {% endif %}
 
 <!-- end custom head snippets -->

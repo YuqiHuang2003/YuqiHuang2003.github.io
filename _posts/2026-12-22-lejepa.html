@@ -1,0 +1,314 @@
+---
+title: "JEPA：表征坍缩与语言对齐"
+date: 2026-12-22
+permalink: /blog/lejepa/
+lang: zh-CN
+excerpt: "为什么预测误差为零，模型却可能什么也没学到？从 I-JEPA 和 LeJEPA 的防坍缩方法出发，讨论语言模型的表征学习，以及如何让机器人把指令和画面中的变化对齐。"
+classes: wide lejepa
+categories: [Research]
+tags: [JEPA, Self-Supervised Learning, World Models]
+show_taxonomy: false
+read_time: false
+mathjax: false
+comments: false
+share: false
+related: false
+---
+
+{% assign figures = '/images/blog/lejepa/' | relative_url %}
+
+<p>JEPA 在表征空间里做预测。如果编码器把所有输入都映射到同一个向量，预测器只需输出这个向量，误差就是零。此时模型已经无法区分不同的输入，这就是表征坍缩。</p>
+
+<p>LeJEPA 用一个正则项来防止坍缩。把语言引入机器人控制时，还要决定指令该和什么对齐。比如，“打开盒子”对应的是盒子的画面，还是盒子从关到开的变化？</p>
+
+<details class="contents">
+  <summary>目录</summary>
+  <ol>
+    <li><a href="#jepa">JEPA 和其他训练方式的区别</a></li>
+    <li><a href="#collapse">为什么表征会坍缩？</a></li>
+    <li><a href="#method">LeJEPA：让表征服从各向同性高斯</a></li>
+    <li><a href="#exp">LeJEPA 的实验结果</a></li>
+    <li><a href="#next">JEPA 用在语言模型上</a></li>
+    <li><a href="#think">跨模态对齐与表征的信息损失</a></li>
+    <li><a href="#logic">怎样把语言对齐到 JEPA 的表征空间？</a></li>
+    <li><a href="#insight">一些思考</a></li>
+  </ol>
+</details>
+
+<section id="jepa">
+  <h2>JEPA 和其他训练方式的区别</h2>
+  <div class="three">
+    <div>
+      <img alt="联合嵌入：比较 x 和 y 的表征" decoding="async" height="305" src="{{ figures }}jea.webp" width="467">
+      <h3>表征对齐</h3>
+      <p>让配对的 x 和 y 表征相同，如 SimCLR、DINO、CLIP。</p>
+    </div>
+    <div>
+      <img alt="重建：由 x 解码出 y" decoding="async" height="314" src="{{ figures }}generative.webp" width="568">
+      <h3>重建</h3>
+      <p>由 x 还原 y 本身，如 BERT、GPT、MAE、Diffusion。</p>
+    </div>
+    <div>
+      <img alt="JEPA：由 x 的表征预测 y 的表征" decoding="async" height="314" src="{{ figures }}jepa.webp" width="590">
+      <h3 class="red">JEPA</h3>
+      <p>由 x 的表征预测 y 的表征，两者可以不同，如 I-JEPA、LeWorldModel。</p>
+    </div>
+  </div>
+  <p class="caption">红框是计算损失的位置。见 <a href="https://arxiv.org/abs/2301.08243">I-JEPA</a> 图 2。</p>
+  <h3>I-JEPA 的做法</h3>
+  <div class="two">
+    <div>
+      <a class="image-popup" href="{{ figures }}ijepa.webp"><img alt="I-JEPA 流程图" decoding="async" height="860" loading="lazy" src="{{ figures }}ijepa.webp" width="892"></a>
+    </div>
+    <div>
+      <p>先遮住若干图块，编码器只看剩下的部分。predictor 拿到这部分的表征和目标块的位置，预测目标块的表征，再和目标编码器的输出算 L2 距离。</p>
+      <p>目标编码器是上下文编码器的滑动平均，不接收梯度。predictor 和编码器一起训练，预训练结束后就不用了。</p>
+    </div>
+  </div>
+  <h3>下游任务表现</h3>
+  <p>预训练后冻结编码器，只训练一个线性分类器。I-JEPA 的分类比 MAE 好，深度估计比 DINO 和 iBOT 好。</p>
+  <div class="illustration wide-figure">
+    <a class="image-popup" href="{{ figures }}tab-ijepa.webp"><img alt="I-JEPA 论文表 3 和表 4：分类、计数和深度估计的线性评估结果" decoding="async" height="417" loading="lazy" src="{{ figures }}tab-ijepa.webp" width="2014"></a>
+  </div>
+  <p class="caption">I-JEPA 表 3、表 4。左边是分类，右边是计数（Clevr/Count）和深度估计（Clevr/Dist）。MAE 属于重建，DINO 和 iBOT 属于表征对齐。</p>
+</section>
+
+<section id="collapse">
+  <h2>为什么表征会坍缩？</h2>
+  <h3>预测目标来自真实数据</h3>
+  <p>监督学习、BERT、GPT、MAE、Diffusion</p>
+  <p class="flow">输入 x → <b>编码器</b> → 表征 → <b>解码器或分类头</b> → 预测<br>对比目标　<strong class="blue">真实的词、像素、标签</strong></p>
+  <h3>预测目标由模型自己生成</h3>
+  <p>JEPA、SimCLR、DINO、CLIP</p>
+  <p class="flow">输入 x → <b>编码器</b> → 表征 → <b>predictor（可选）</b> → 预测<br>对比目标　<strong class="red">y 的表征，也由编码器算出</strong></p>
+  <h3>如果编码器对所有输入都输出同一个向量</h3>
+  <div class="illustration wide-figure">
+    <a class="image-popup" href="{{ figures }}tab-collapse.webp"><img alt="编码器输出同一个向量时的损失：标签、词、像素和加负样本时损失都高；只在表征上计算且不加约束时，损失为 0" decoding="async" height="535" loading="lazy" src="{{ figures }}tab-collapse.webp" width="1720"></a>
+  </div>
+  <h3>损失算在表征空间里，怎么防止坍缩</h3>
+  <dl>
+    <div>
+      <dt>负样本</dt>
+      <dd>SimCLR、CLIP 拉远不配对样本的表征。</dd>
+    </div>
+    <div>
+      <dt>教师和学生网络</dt>
+      <dd>DINO、I-JEPA 使用两个不对称的分支。</dd>
+    </div>
+    <div>
+      <dt>约束方差和协方差</dt>
+      <dd>VICReg 要求每一维有足够的方差，且各维互不相关。</dd>
+    </div>
+    <div>
+      <dt>加入下游任务损失</dt>
+      <dd>不会完全坍缩，但可能只留下任务用得到的维度，见下面第二幅图。</dd>
+    </div>
+  </dl>
+  <h3>四种损失训练出的表征</h3>
+  <div class="four">
+    <figure>
+      <img alt="所有点缩成一点" decoding="async" height="324" loading="lazy" src="{{ figures }}prediction-only.svg" width="464">
+      <h4>只有预测损失</h4>
+      <p>所有图片映射到同一点，损失接近 0</p>
+    </figure>
+    <figure>
+      <img alt="点缩成一条线" decoding="async" height="324" loading="lazy" src="{{ figures }}prediction-task.svg" width="464">
+      <h4>预测＋下游任务</h4>
+      <p>表征退化成一条线，只能区分两类</p>
+    </figure>
+    <figure>
+      <img alt="点散开，同图的点离得远" decoding="async" height="324" loading="lazy" src="{{ figures }}sigreg-only.svg" width="464">
+      <h4>只有 SIGReg</h4>
+      <p>整体分散，但同一张图的点相距较远</p>
+    </figure>
+    <figure>
+      <img alt="同图的点聚拢，整体散成圆" decoding="async" height="324" loading="lazy" src="{{ figures }}prediction-sigreg.svg" width="464">
+      <h4>预测＋SIGReg</h4>
+      <p>LeJEPA：同一张图的点靠近，整体接近高斯</p>
+    </figure>
+  </div>
+  <p class="caption">同一个小模型用四种损失训练的结果，数据是随机生成的。相连的 4 个点来自同一张图，颜色越近内容越像，暖色和冷色各是一类。SIGReg 是下一节要讲的正则项。</p>
+</section>
+
+<section id="method">
+  <h2>LeJEPA：让表征服从各向同性高斯</h2>
+  <p>Balestriero 和 LeCun 在 2025 年 11 月提出的 <a href="https://arxiv.org/abs/2511.08544">LeJEPA</a> 去掉了教师和学生网络、stop-gradient 和 predictor，只剩两项损失。</p>
+  <div class="equation">
+    <p>损失 = (1 − λ) × <strong class="blue">预测损失</strong> + λ × <strong class="red">SIGReg</strong></p>
+    <p><span class="blue">预测损失</span>让同一张图的不同视图靠近，<span class="red">SIGReg</span> 让整体分布接近高斯。</p>
+  </div>
+  <h3>预测损失</h3>
+  <p>每张图裁出 2 个大视图和 6 个小视图，每个视图的表征都要接近两个大图表征的平均值。例如大图的表征是 1.0 和 1.2，平均值为 1.1，小图是 0.5，这一项就是 (0.5 − 1.1)² = 0.36。</p>
+  <h3>为什么是各向同性高斯</h3>
+  <div class="illustration">
+    <a class="image-popup" href="{{ figures }}decision-boundaries.webp"><img alt="左图各向同性，分界线集中；右图被拉长，分界线分散" decoding="async" height="923" loading="lazy" src="{{ figures }}decision-boundaries.webp" width="1663"></a>
+  </div>
+  <p>绿线是真实分界线。每条紫线用另外抽的 100 个样本训练得到。右图表征各向异性，紫线散得很开，方差约为左图的 14 倍。预训练时还不知道下游任务是什么，选各向同性更稳妥。</p>
+  <h3>SIGReg：投影到一维后检验高斯性</h3>
+  <div class="illustration">
+    <a class="image-popup" href="{{ figures }}teaser-manifold-1.webp"><img alt="左为表征分布和三个投影方向，右为各方向的密度与标准高斯的差异" decoding="async" height="1038" loading="lazy" src="{{ figures }}teaser-manifold-1.webp" width="2000"></a>
+  </div>
+  <p>随机选一个方向，把一个 batch 的表征投影上去，和标准高斯比较，图中灰色面积就是差异。只要每个方向的投影都是标准高斯，整体就是各向同性高斯。训练时每一步重新采样 1024 个方向，论文推荐 λ = 0.05，batch 不小于 128。</p>
+  <h3>为什么要投影很多个方向</h3>
+  <p>论文举了一个 X 形分布的例子。它在横轴和纵轴上的边缘分布都是标准高斯，只检验这两个方向会漏掉它。</p>
+  <div class="illustration wide-figure">
+    <a class="image-popup" href="{{ figures }}x-slicing.webp"><img alt="LeJEPA 原图：X 形分布的边缘直方图、密度与 10 个投影方向、各方向的投影分布、各检验统计量" decoding="async" height="488" loading="lazy" src="{{ figures }}x-slicing.webp" width="2118"></a>
+  </div>
+  <dl>
+    <div>
+      <dt>左一：横轴和纵轴</dt>
+      <dd>两个坐标的直方图几乎重合，都接近标准高斯。</dd>
+    </div>
+    <div>
+      <dt>左二：10 个投影方向</dt>
+      <dd>箭头在 0° 到 180° 之间均匀分布，颜色与后两幅图对应。</dd>
+    </div>
+    <div>
+      <dt>左三：每个方向的投影</dt>
+      <dd>i:2 和 i:7 大致沿着 X 的两条臂，投影后在 0 附近出现尖峰。</dd>
+    </div>
+    <div>
+      <dt>右一：检验值</dt>
+      <dd>星形是 LeJEPA 采用的 Epps-Pulley，在 i:2 和 i:7 处最大，在横轴方向接近 0。</dd>
+    </div>
+  </dl>
+  <p class="caption">LeJEPA 图 5</p>
+</section>
+
+<section id="exp">
+  <h2>LeJEPA 的实验结果</h2>
+  <div class="pair">
+    <div>
+      <a class="image-popup" href="{{ figures }}performance-vs-lambda.webp"><img alt="准确率随 λ 变化" decoding="async" height="1176" loading="lazy" src="{{ figures }}performance-vs-lambda.webp" width="1677"></a>
+      <h3>λ 不用细调</h3>
+      <p>8 个视图时，λ 从 0.01 到 0.1，准确率都在 83% 以上。</p>
+    </div>
+    <div>
+      <a class="image-popup" href="{{ figures }}selection.webp"><img alt="两项损失与准确率的关系" decoding="async" height="926" loading="lazy" src="{{ figures }}selection.webp" width="1180"></a>
+      <h3>看训练损失就能挑模型</h3>
+      <p>两项损失越低，准确率越高，相关系数约 0.85。</p>
+    </div>
+  </div>
+  <h3>小数据集上，从头训练比迁移好</h3>
+  <p>Galaxy10 只有 1.1 万张星系图。LeJEPA 直接在上面从头训练，准确率 78.2%，DINOv3 迁移过来是 71.4%。</p>
+  <div class="illustration wide-figure">
+    <a class="image-popup" href="{{ figures }}galaxy10.webp"><img alt="Galaxy10 上准确率随每类样本数变化" decoding="async" height="689" loading="lazy" src="{{ figures }}galaxy10.webp" width="2000"></a>
+  </div>
+  <p class="caption">橙色系是只用 Galaxy10 训练的 LeJEPA，蓝色系是用大规模自然图像预训练的 DINOv2/v3。</p>
+  <h3>ImageNet-1K 上和 I-JEPA 差不多</h3>
+  <p>比较 LeJEPA ViT-L 和 I-JEPA ViT-H，LeJEPA 用了大约一半的参数、三分之一的训练轮数，8 个数据集的平均准确率（最右一列）很接近。</p>
+  <div class="illustration wide-figure">
+    <a class="image-popup" href="{{ figures }}tab-lejepa.webp"><img alt="LeJEPA 论文表 2：8 个数据集上每类 1 张、10 张和全部样本的分类准确率" decoding="async" height="944" loading="lazy" src="{{ figures }}tab-lejepa.webp" width="2122"></a>
+  </div>
+  <p class="caption">LeJEPA 图 8、10、12，表 2、3</p>
+</section>
+
+<section id="next">
+  <h2>JEPA 用在语言模型上</h2>
+  <h3>LLM-JEPA：微调时加入 JEPA 损失</h3>
+  <p>一段自然语言描述和它对应的代码，可以看作同一内容的两个视图。<a href="https://arxiv.org/abs/2509.14252">LLM-JEPA</a> 保留预测下一个词的损失，再加一项：由文本的表征预测代码的表征。编码器和 predictor 都是 LLM 自己，没有额外的网络。</p>
+  <div class="illustration wide-figure">
+    <a class="image-popup" href="{{ figures }}llm-jepa.webp"><img alt="左：由文本表征预测代码表征；右：自然语言转正则表达式和转 SQL 的样例" decoding="async" height="583" loading="lazy" src="{{ figures }}llm-jepa.webp" width="1664"></a>
+  </div>
+  <p class="caption">LLM-JEPA 图 2。左边是方法，右边是两个任务的样例。</p>
+  <h3>微调后的准确率（%）</h3>
+  <p>模型、数据和学习率都相同，只比较加不加 JEPA 损失。每组上面一行只用原损失，下面一行加入 JEPA 损失。第一张表换模型，任务都是自然语言转正则。第二张表换任务，模型都是 Llama-3.2-1B。</p>
+  <div class="illustration wide-figure">
+    <a class="image-popup" href="{{ figures }}tab-llm12.webp"><img alt="LLM-JEPA 论文表 12：四个模型在 NL-RX-SYNTH 上的准确率" decoding="async" height="463" loading="lazy" src="{{ figures }}tab-llm12.webp" width="1674"></a>
+  </div>
+  <div class="illustration wide-figure">
+    <a class="image-popup" href="{{ figures }}tab-llm13.webp"><img alt="LLM-JEPA 论文表 13：Llama-3.2-1B 在三个数据集上的准确率" decoding="async" height="371" loading="lazy" src="{{ figures }}tab-llm13.webp" width="1530"></a>
+  </div>
+  <p>七组都有提高，最多 14.17 个百分点。OLMo 的基线已经有 87%，只提高了 0.43 个百分点。</p>
+  <p class="caption">LLM-JEPA 表 12、表 13。每组运行 5 次取平均。学习率按原损失的最优结果选，JEPA 损失的权重和 predictor 长度另外调过。</p>
+  <h3>用在文本上要注意什么</h3>
+  <p>原损失不能去掉。它的目标是真实的词，能防止坍缩。论文的消融实验里，只用 JEPA 损失时模型输出全是空的，准确率为 0。</p>
+  <p>文本还有一个特有的麻烦：同一个空可以填好几个词，它们的表征差别很大，模型容易去预测平均值，最后坍缩。<a href="https://arxiv.org/abs/2607.23531">The JEPA Paradox in Language</a> 专门讨论了这个问题。</p>
+  <p>用哪一层的表征也有讲究。LLM 最后一层接一个线性层就是下一个词的概率，所以更偏向预测下一个词。<a href="https://arxiv.org/abs/2502.02013">Layer by Layer</a> 在 32 个嵌入任务上发现，中间层往往更好。</p>
+</section>
+
+<section id="think">
+  <h2>跨模态对齐与表征的信息损失</h2>
+  <h3>没有配对数据，语言和视觉为什么也能对齐？</h3>
+  <p>柏拉图表征假说认为，图像和文本描述的是同一个世界，模型越强，不同模态的表征越接近。</p>
+  <p><a href="https://arxiv.org/abs/2610.39302">Balestriero 和 LeCun</a> 给出了一个成立的条件：正样本要是对同一场景的两次观察，比如描述同一张图的两句话，论文叫“好视图”。这时各模态分别训练 JEPA，学到的表征只差一个旋转。</p>
+  <p>预测下一个词相当于拿同一文档的不同部分作正样本，论文叫“坏视图”。要达到同样的对齐程度，好视图需要的训练样本只有它的 1/42。</p>
+  <h3>不坍缩的表征就一定有用吗？</h3>
+  <p>不一定。背景往往比任务变量好预测，模型可能只留下背景、丢掉任务变量，损失照样最低。<a href="https://arxiv.org/abs/2612.26987">这篇论文的作者</a>构造了一个例子，用原始输入时准确率是 99%，换成损失最优的表征后只有 1%。</p>
+  <p>Balestriero 的回应是，只要表征有损，总能构造出一个让它失败的任务，所以要看丢掉的信息在实际任务里用不用得上。</p>
+  <p>构造例子的那篇论文还证明，在一定条件下，把预测目标换成真实的未来数据，不同状态就不会被合并，和前面坍缩那一节的结论一致。</p>
+</section>
+
+<section id="logic">
+  <h2>怎样把语言对齐到 JEPA 的表征空间？</h2>
+  <h3>从图像表征到世界模型</h3>
+  <p>I-JEPA 由图像的一部分预测另一部分，世界模型由当前状态和动作预测下一步，损失都算在表征空间里。<a href="https://arxiv.org/abs/2603.19312">LeWorldModel</a> 用的就是 LeJEPA 的两项损失。</p>
+  <p class="flow">现在的画面 → <b>编码器</b> → 表征 z ＋ 动作 → <b>predictor</b> → 预测的 z<br>对比目标　<strong class="red">下一步画面的表征</strong></p>
+  <p>这个空间里只有画面和动作。想用一句话指定目标，就得把句向量也对齐进来。</p>
+  <h3>用语言预测表征的变化</h3>
+  <p><a href="https://github.com/vanwayplus/open_solved_jepa">open_solved_jepa</a> 是一份社区复现。它把指令对齐到画面表征的变化量 Δz。</p>
+  <div class="illustration wide-figure">
+    <a class="image-popup" href="{{ figures }}language-alignment.svg"><img alt="简图：画面经编码器相减得到真实的 Δz；句子减去平均向量后结合当前 z 预测 Δz；动作头根据预测的 Δz 和当前 z 输出动作" decoding="async" height="280" loading="lazy" src="{{ figures }}language-alignment.svg" width="960"></a>
+  </div>
+  <p class="caption">蓝色是画面和动作，粉色是语言。虚线表示当前的 z 也会输入对齐头和动作头，对齐头的梯度不回传到编码器。</p>
+  <div class="illustration wide-figure">
+    <a class="image-popup" href="{{ figures }}repro-arch.webp"><img alt="复现仓库的架构图：左侧比较静态对齐和切空间对齐，右侧为画面、语言两路和动作头的完整流程" decoding="async" height="1074" loading="lazy" src="{{ figures }}repro-arch.webp" width="2600"></a>
+  </div>
+  <dl>
+    <div>
+      <dt>左侧：两种对齐方式</dt>
+      <dd>上图把句子和画面表征 z 对齐，“打开抽屉”和“关上抽屉”的表征会混在一起。下图和变化量 Δz 对齐，方向代表任务，长度代表速度，相反的指令方向也相反。</dd>
+    </div>
+    <div>
+      <dt>蓝色：画面</dt>
+      <dd>编码器分别得到当前和之后画面的表征，相减得到 Δz。这一路不使用文本。</dd>
+    </div>
+    <div>
+      <dt>紫色：语言</dt>
+      <dd>冻结的 SigLIP 提取句向量，减去平均向量后，与当前的 z 一起预测 Δz。sg 表示梯度不回传到画面编码器。</dd>
+    </div>
+    <div>
+      <dt>绿色：动作</dt>
+      <dd>测试时用语言预测的 Δz 代替真实的 Δz，动作头直接输出动作，省去搜索，单次推理 1.62 毫秒。</dd>
+    </div>
+  </dl>
+  <h3>和画面表征 z 对齐，效果不好</h3>
+  <p>句向量直接对齐画面表征后，不同物体的表征会混到一起，多物体任务的成功率只有 6.7%。所以复现里 z 只用画面和动作训练，语言部分的梯度不回传。</p>
+  <h3>改成和变化量 Δz 对齐</h3>
+  <p>“打开盒子”说的是盒子从关到开，对应的是 Δz ＝ 之后的 z − 现在的 z。背景没动，相减时就抵消了。</p>
+  <h3>句向量里名词的影响太大</h3>
+  <p>“打开白盒子”和“关上白盒子”的 SigLIP 句向量，余弦相似度高达 0.925。减去所有指令的平均向量，去掉共有的部分，动词的差别才显出来。</p>
+  <div class="illustration vectors">
+    <a class="image-popup" href="{{ figures }}centered-vectors.svg"><img alt="左：两个句向量几乎重合，中间是共有部分；右：减去共有部分后方向相反" decoding="async" height="210" loading="lazy" src="{{ figures }}centered-vectors.svg" width="760"></a>
+  </div>
+  <h3>由 Δz 预测动作</h3>
+  <p>模型先由句子和当前画面预测 Δz，再交给动作头输出动作。动作头用的是已经公开的 <a href="https://arxiv.org/abs/2607.26056">INTACT</a>。</p>
+  <h3>实验结果（成功率，%）</h3>
+  <h4>LIBERO，40 个机械臂任务</h4>
+  <div class="illustration wide-figure">
+    <a class="image-popup" href="{{ figures }}tab-libero.webp"><img alt="仓库原表：LIBERO 40 个任务上各方法的成功率" decoding="async" height="1156" loading="lazy" src="{{ figures }}tab-libero.webp" width="2024"></a>
+  </div>
+  <p>Centered Δz 是对齐变化量，Static Frame/Endpoint Align 是对齐画面 z。同样用 20 条示范，前者的平均成功率是 46.7%，后者是 17.5%。前五行是已发表的结果，示范更多，成功率也高得多。</p>
+  <h4>没见过的反向指令</h4>
+  <div class="illustration wide-figure">
+    <a class="image-popup" href="{{ figures }}tab-reverse.webp"><img alt="仓库原表：各组反向指令的成功率" decoding="async" height="935" loading="lazy" src="{{ figures }}tab-reverse.webp" width="2024"></a>
+  </div>
+  <p>对齐 Δz 的四组平均是 75.0%，对齐画面 z 是 26.6%。最右一列“抬起／放下”没有算进平均。</p>
+  <p class="caption">表格截自 <a href="https://github.com/vanwayplus/open_solved_jepa">open_solved_jepa</a> 仓库。除第一张表的前五行外，都是作者在仿真环境中自测的。</p>
+  <h3>还做不好的情况</h3>
+  <p>训练数据里必须有反向动作。只有“打开”、没有“关上”时，反向指令的成功率是 0。</p>
+  <p>句向量不好也不行。SigLIP 里“抬起／放下”的差别和“拿起／放回”几乎正交，线性对齐头在这组指令上的成功率也是 0。</p>
+  <p>另外，模型只看当前帧，没有记忆，“先放汤，再放番茄酱”这类多步任务只成功了 23.3%。</p>
+</section>
+
+<section id="insight">
+  <h2>一些思考</h2>
+  <h3>有意识地探索和维护表征，有时能提高泛化</h3>
+  <p>任务越通用，这一点可能越有用。预训练时不知道下游要做什么，表征就不能只偏向某几个方向，LeJEPA 选各向同性高斯正是出于这个考虑。微调时也可以这样做，LLM-JEPA 多加了一项表征上的损失，七组实验的准确率都有提高。</p>
+  <h3>表征是有损压缩</h3>
+  <p>压缩总要丢信息，问题是丢掉哪些。只用任务损失训练，模型容易只留下当前任务用得到的部分，换个任务就不够用了。坍缩是最极端的情况，所有信息都丢了。</p>
+  <h3>防坍缩和常见的正则化思路相通</h3>
+  <p>KL 散度、normalization、dropout 和防坍缩的做法不同，但都是在任务目标之外再给表征加一层约束。VAE 里的 KL 散度把隐变量的分布拉向标准高斯，和 SIGReg 最像。normalization 控制表征的均值和尺度，VICReg 约束方差也是类似的想法。dropout 训练时随机丢掉一部分维度，模型就不能只依赖其中几维。</p>
+</section>
+
+<p class="credits">论文图来自 I-JEPA、LeJEPA（CC BY-SA 4.0）和 LLM-JEPA（CC BY-NC-SA 4.0），架构图来自 open_solved_jepa（MIT），均裁去白边。</p>

@@ -1,0 +1,48 @@
+<svg width="960" height="280" font-family="Noto Sans SC, PingFang SC, Microsoft YaHei, sans-serif" xmlns="http://www.w3.org/2000/svg" viewBox="0 14 960 280" role="img" aria-label="简图：画面经编码器相减得到真实的 Δz；句子减去平均向量后结合当前 z 预测 Δz；动作头根据预测的 Δz 和当前 z 输出动作">
+<defs>
+<marker id="mk" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+<path d="M0 0L10 5L0 10z" fill="#5d636f"/></marker></defs>
+<g font-size="17" fill="#16181d">
+<text x="70" y="45" text-anchor="middle" >之后的画面</text>
+<text x="70" y="115" text-anchor="middle" >现在的画面</text>
+<rect x="190" y="52" width="110" height="46" rx="7" fill="#dfe8fb"/>
+<text x="245.0" y="81" text-anchor="middle">编码器</text>
+<text x="372" y="45" text-anchor="middle" >之后的 z</text>
+<text x="372" y="115" text-anchor="middle" >现在的 z</text>
+<rect x="470" y="52" width="90" height="46" rx="7" fill="#dfe8fb"/>
+<text x="515.0" y="81" text-anchor="middle">相减</text>
+<text x="690" y="82" text-anchor="middle" font-weight="700">真实的 Δz</text>
+<text x="70" y="264" text-anchor="middle" >“打开白盒子”</text>
+<rect x="170" y="235" width="130" height="46" rx="7" fill="#fde5e1"/>
+<text x="235.0" y="264" text-anchor="middle">SigLIP 句向量</text>
+<rect x="335" y="235" width="130" height="46" rx="7" fill="#fde5e1"/>
+<text x="400.0" y="264" text-anchor="middle">减去平均</text>
+<rect x="500" y="235" width="90" height="46" rx="7" fill="#fde5e1"/>
+<text x="545.0" y="264" text-anchor="middle">对齐头</text>
+<text x="690" y="264" text-anchor="middle" fill="#d93a2b" font-weight="700">预测的 Δz</text>
+<rect x="785" y="235" width="80" height="46" rx="7" fill="#dfe8fb"/>
+<text x="825.0" y="264" text-anchor="middle">动作头</text>
+<text x="918" y="264" text-anchor="middle" font-weight="700">动作</text>
+<text x="722" y="142" text-anchor="middle" fill="#d93a2b" font-weight="700">拉近</text>
+</g>
+<g fill="none" stroke="#5d636f" stroke-width="1.8">
+<path d="M122 40H155L186 66" marker-end="url(#mk)"/>
+<path d="M122 110H155L186 86" marker-end="url(#mk)"/>
+<path d="M302 66L330 42" marker-end="url(#mk)"/>
+<path d="M302 86L330 108" marker-end="url(#mk)"/>
+<path d="M414 42L466 66" marker-end="url(#mk)"/>
+<path d="M414 110L466 86" marker-end="url(#mk)"/>
+<path d="M562 75H642" marker-end="url(#mk)"/>
+<path d="M128 258H166" marker-end="url(#mk)"/>
+<path d="M302 258H331" marker-end="url(#mk)"/>
+<path d="M467 258H496" marker-end="url(#mk)"/>
+<path d="M592 258H642" marker-end="url(#mk)"/>
+<path d="M738 258H781" marker-end="url(#mk)"/>
+<path d="M867 258H894" marker-end="url(#mk)"/>
+<g stroke-dasharray="5 5">
+<path d="M372 126V185H545V231" marker-end="url(#mk)"/>
+<path d="M545 185H825V231" marker-end="url(#mk)"/>
+</g>
+</g>
+<path d="M690 238V98" stroke="#d93a2b" stroke-width="2.5" stroke-dasharray="6 5" fill="none"/>
+</svg>
